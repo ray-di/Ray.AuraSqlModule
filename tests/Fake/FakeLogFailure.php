@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Ray\AuraSqlModule;
 
 use Psr\Log\AbstractLogger;
-use RuntimeException;
 use Stringable;
+use Throwable;
 
-/** Fails when the profiler logs the given PDO call, which happens after the native call */
+/** Throws the given failure when the profiler logs the given PDO call, which happens after the native call */
 final class FakeLogFailure extends AbstractLogger
 {
-    public function __construct(private string $function)
+    public function __construct(private string $function, private Throwable $failure)
     {
     }
 
@@ -25,7 +25,7 @@ final class FakeLogFailure extends AbstractLogger
     public function log($level, $message, array $context = []): void
     {
         if (($context['function'] ?? '') === $this->function) {
-            throw new RuntimeException('log store down');
+            throw $this->failure;
         }
     }
 }

@@ -47,7 +47,7 @@ final class TransactionalInterceptor implements MethodInterceptor
         } catch (PDOException $e) {
             throw new RollbackException($e->getMessage(), 0, $e);
         } finally {
-            // A rollBack() that throws here carries the exception in flight as its previous
+            // A rollBack() that throws here keeps the exception in flight in its getPrevious() chain
             if ($ownsTransaction && ! $committed) {
                 $this->rollBack($this->pdo);
             }

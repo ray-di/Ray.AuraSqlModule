@@ -13,6 +13,17 @@ class FakeTransactionalService
     public function __construct(public readonly ExtendedPdoInterface $pdo)
     {
         $pdo->exec('CREATE TABLE IF NOT EXISTS item (name)');
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY)');
+        $pdo->exec('CREATE TABLE IF NOT EXISTS child (parent_id REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)');
+    }
+
+    /** The deferred foreign key fails only at commit, and SQLite keeps the transaction open */
+    #[Transactional]
+    public function writeOrphan(): void
+    {
+        $this->pdo->perform('INSERT INTO item (name) VALUES (?)', ['written']);
+        $this->pdo->exec('INSERT INTO child (parent_id) VALUES (1)');
     }
 
     #[Transactional]
