@@ -12,10 +12,13 @@ use Stringable;
 final class FakeBeginLogFailure extends AbstractLogger
 {
     /**
+     * Untyped $message keeps the signature compatible with psr/log 1.x, which composer.json still allows
+     *
      * @param mixed                $level
+     * @param string|Stringable    $message
      * @param array<string, mixed> $context
      */
-    public function log($level, string|Stringable $message, array $context = []): void
+    public function log($level, $message, array $context = []): void
     {
         if (($context['function'] ?? '') === 'beginTransaction') {
             throw new RuntimeException('log store down');
