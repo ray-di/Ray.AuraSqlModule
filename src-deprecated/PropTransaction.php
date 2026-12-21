@@ -16,22 +16,53 @@ final class PropTransaction
     {
         $object = $invocation->getThis();
         $transactions = [];
-        foreach ($transactional->value as $prop) {
-            $transactions[] = $this->begin($object, $prop);
-        }
+        $committed = false;
         try {
+            // A connection already in a transaction belongs to its owner and is not rolled back here
+            foreach ($transactional->value as $prop) {
+                $db = $this->connection($object, $prop);
+                if (! $db->inTransaction()) {
+                    $transactions[] = $db;
+                }
+                $db->beginTransaction();
+            }
             $result = $invocation->proceed();
             foreach ($transactions as $db) {
                 $db->commit();
             }
+            $committed = true;
         } catch (\PDOException $e) {
-            foreach ($transactions as $db) {
-                $db->rollback();
-            }
             throw new RollbackException($e->getMessage(), 0, $e);
+        } finally {
+            // A rollBack() that throws here keeps the exception in flight in its getPrevious() chain
+            if (! $committed) {
+                $this->rollBack($transactions);
+            }
         }
 
         return $result;
+    }
+
+    /**
+     * Rolls back every connection, then throws the first failure
+     *
+     * @param list<ExtendedPdoInterface> $transactions
+     */
+    private function rollBack(array $transactions) : void
+    {
+        $failure = null;
+        foreach ($transactions as $db) {
+            try {
+                if ($db->inTransaction()) {
+                    $db->rollBack();
+                }
+            } catch (\Throwable $e) {
+                $failure = $failure ?? $e;
+            }
+        }
+        if ($failure !== null) {
+            throw $failure;
+        }
     }
 
     /**
@@ -42,7 +73,7 @@ final class PropTransaction
      *
      * @return \Pdo
      */
-    private function begin($object, $prop) : ExtendedPdoInterface
+    private function connection($object, $prop) : ExtendedPdoInterface
     {
         try {
             $ref = new \ReflectionProperty($object, $prop);
@@ -50,9 +81,7 @@ final class PropTransaction
             throw new InvalidTransactionalPropertyException($prop, 0, $e);
         }
         $ref->setAccessible(true);
-        $db = $ref->getValue($object);
-        $db->beginTransaction();
 
-        return $db;
+        return $ref->getValue($object);
     }
 }

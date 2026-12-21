@@ -2,6 +2,11 @@
 
 ### Changed
 - Add `#[SensitiveParameter]` where it was missing.
+- A `beginTransaction()` or `commit()` that fails while no transaction is open, such as on a lost connection or after the `#[Transactional]` method ended the transaction itself, arrives as `RollbackException`. If you catch an exception from a `#[Transactional]` method and call `rollBack()` yourself, check `inTransaction()` first.
+
+### Fixed
+- `#[Transactional]` rolls back the transaction it began on any exception and rethrows the exception unchanged; a `PDOException` still arrives as `RollbackException`. A transaction that was already open on the connection is left to its owner.
+- When the rollback itself fails, as on a lost connection, its exception is thrown and carries the original exception in its `getPrevious()` chain. With several connections, the remaining ones are still rolled back.
 
 ## [1.19.0] - 2026-11-06
 

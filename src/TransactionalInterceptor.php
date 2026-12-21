@@ -36,16 +36,30 @@ final class TransactionalInterceptor implements MethodInterceptor
             return $invocation->proceed();
         }
 
+        // A transaction that was already open belongs to its owner, even when this begin fails on it
+        $ownsTransaction = ! $this->pdo->inTransaction();
+        $committed = false;
         try {
             $this->pdo->beginTransaction();
             $result = $invocation->proceed();
             $this->pdo->commit();
+            $committed = true;
         } catch (PDOException $e) {
-            $this->pdo->rollBack();
-
             throw new RollbackException($e->getMessage(), 0, $e);
+        } finally {
+            // A rollBack() that throws here keeps the exception in flight in its getPrevious() chain
+            if ($ownsTransaction && ! $committed) {
+                $this->rollBack($this->pdo);
+            }
         }
 
         return $result;
+    }
+
+    private function rollBack(ExtendedPdoInterface $pdo): void
+    {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
     }
 }
