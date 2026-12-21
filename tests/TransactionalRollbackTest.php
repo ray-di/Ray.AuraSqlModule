@@ -170,6 +170,26 @@ class TransactionalRollbackTest extends TestCase
         $this->assertSame([], $this->service->names());
     }
 
+    public function testARollBackThatFailsAfterAPdoExceptionKeepsTheRollbackException(): void
+    {
+        $pdo = $this->service->pdo;
+        $profiler = new Profiler(new FakeLogFailure('rollBack'));
+        $profiler->setActive(true);
+        $pdo->setProfiler($profiler);
+        $thrown = new PDOException('constraint');
+        try {
+            $this->service->writeThenThrow($thrown);
+            $this->fail('the rollback failure propagates');
+        } catch (RuntimeException $e) {
+            $previous = $e->getPrevious();
+            $this->assertInstanceOf(RollbackException::class, $previous);
+            $this->assertSame($thrown, $previous->getPrevious());
+        }
+
+        $profiler->setActive(false);
+        $this->assertSame([], $this->service->names());
+    }
+
     public function testMultipleConnectionsRollBackOnANonPdoException(): void
     {
         $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
