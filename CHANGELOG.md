@@ -6,6 +6,7 @@
 
 ### Fixed
 - `#[Transactional]` rolls back the transaction it began on any exception and rethrows the exception unchanged; a `PDOException` still arrives as `RollbackException`. A transaction that was already open on the connection is left to its owner.
+- When the rollback itself fails, as on a lost connection, its exception is thrown and carries the original exception in its `getPrevious()` chain. With several connections, the remaining ones are still rolled back.
 
 ## [1.19.0] - 2026-11-06
 

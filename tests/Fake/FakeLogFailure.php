@@ -8,9 +8,13 @@ use Psr\Log\AbstractLogger;
 use RuntimeException;
 use Stringable;
 
-/** Fails when the profiler logs a beginTransaction(), which happens after the native begin */
-final class FakeBeginLogFailure extends AbstractLogger
+/** Fails when the profiler logs the given PDO call, which happens after the native call */
+final class FakeLogFailure extends AbstractLogger
 {
+    public function __construct(private string $function)
+    {
+    }
+
     /**
      * Untyped $message keeps the signature compatible with psr/log 1.x, which composer.json still allows
      *
@@ -20,7 +24,7 @@ final class FakeBeginLogFailure extends AbstractLogger
      */
     public function log($level, $message, array $context = []): void
     {
-        if (($context['function'] ?? '') === 'beginTransaction') {
+        if (($context['function'] ?? '') === $this->function) {
             throw new RuntimeException('log store down');
         }
     }

@@ -135,7 +135,7 @@ class TransactionalRollbackTest extends TestCase
     public function testABeginWhoseLoggingFailsRollsBack(): void
     {
         $pdo = $this->service->pdo;
-        $profiler = new Profiler(new FakeBeginLogFailure());
+        $profiler = new Profiler(new FakeLogFailure('beginTransaction'));
         $profiler->setActive(true);
         $pdo->setProfiler($profiler);
         try {
@@ -147,6 +147,26 @@ class TransactionalRollbackTest extends TestCase
 
         $profiler->setActive(false);
         $this->assertFalse($pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
+    }
+
+    /** A rollback that fails, as on a lost connection, wins and keeps the exception that caused it */
+    public function testARollBackThatFailsKeepsTheOriginalExceptionAsPrevious(): void
+    {
+        $pdo = $this->service->pdo;
+        $profiler = new Profiler(new FakeLogFailure('rollBack'));
+        $profiler->setActive(true);
+        $pdo->setProfiler($profiler);
+        $thrown = new DomainException('out of stock');
+        try {
+            $this->service->writeThenThrow($thrown);
+            $this->fail('the rollback failure propagates');
+        } catch (RuntimeException $e) {
+            $this->assertSame('log store down', $e->getMessage());
+            $this->assertSame($thrown, $e->getPrevious());
+        }
+
+        $profiler->setActive(false);
         $this->assertSame([], $this->service->names());
     }
 
@@ -188,7 +208,7 @@ class TransactionalRollbackTest extends TestCase
     public function testMultipleConnectionsRollBackABeginWhoseLoggingFails(): void
     {
         $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
-        $profiler = new Profiler(new FakeBeginLogFailure());
+        $profiler = new Profiler(new FakeLogFailure('beginTransaction'));
         $profiler->setActive(true);
         $db->pdo('pdo2')->setProfiler($profiler);
         try {
@@ -202,6 +222,30 @@ class TransactionalRollbackTest extends TestCase
         foreach (['pdo1', 'pdo2', 'pdo3'] as $name) {
             $this->assertFalse($db->pdo($name)->inTransaction(), $name);
         }
+    }
+
+    /** A connection whose rollback fails does not leave the rest in a transaction */
+    public function testMultipleConnectionsRollBackTheRestWhenOneRollBackFails(): void
+    {
+        $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
+        $profiler = new Profiler(new FakeLogFailure('rollBack'));
+        $profiler->setActive(true);
+        $db->pdo('pdo1')->setProfiler($profiler);
+        $thrown = new DomainException('out of stock');
+        try {
+            $db->writeThenThrow($thrown);
+            $this->fail('the rollback failure propagates');
+        } catch (RuntimeException $e) {
+            $this->assertSame('log store down', $e->getMessage());
+            $this->assertSame($thrown, $e->getPrevious());
+        }
+
+        $profiler->setActive(false);
+        foreach (['pdo1', 'pdo2', 'pdo3'] as $name) {
+            $this->assertFalse($db->pdo($name)->inTransaction(), $name);
+        }
+
+        $this->assertSame([[], [], []], $db->read());
     }
 
     /** A connection that could not begin is not this call's to roll back */

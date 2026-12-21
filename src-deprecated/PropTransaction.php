@@ -16,6 +16,7 @@ final class PropTransaction
     {
         $object = $invocation->getThis();
         $transactions = [];
+        $committed = false;
         try {
             // A connection already in a transaction belongs to its owner and is not rolled back here
             foreach ($transactional->value as $prop) {
@@ -29,26 +30,38 @@ final class PropTransaction
             foreach ($transactions as $db) {
                 $db->commit();
             }
+            $committed = true;
         } catch (\PDOException $e) {
-            $this->rollBack($transactions);
             throw new RollbackException($e->getMessage(), 0, $e);
-        } catch (\Throwable $e) {
-            $this->rollBack($transactions);
-            throw $e;
+        } finally {
+            // A rollBack() that throws here carries the exception in flight as its previous
+            if (! $committed) {
+                $this->rollBack($transactions);
+            }
         }
 
         return $result;
     }
 
     /**
+     * Rolls back every connection, then throws the first failure
+     *
      * @param list<ExtendedPdoInterface> $transactions
      */
     private function rollBack(array $transactions) : void
     {
+        $failure = null;
         foreach ($transactions as $db) {
-            if ($db->inTransaction()) {
-                $db->rollBack();
+            try {
+                if ($db->inTransaction()) {
+                    $db->rollBack();
+                }
+            } catch (\Throwable $e) {
+                $failure = $failure ?? $e;
             }
+        }
+        if ($failure !== null) {
+            throw $failure;
         }
     }
 
