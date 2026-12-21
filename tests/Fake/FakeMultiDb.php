@@ -63,6 +63,15 @@ class FakeMultiDb
         throw $e;
     }
 
+    #[Transactional(['pdo1', 'pdo2', 'pdo3'])]
+    public function writeAndEndPdo2()
+    {
+        $this->pdo1->perform('INSERT INTO user (name, age) VALUES (?, ?)', ['koriym', 18]);
+        $this->pdo2->perform('INSERT INTO user (name, age) VALUES (?, ?)', ['ray', 19]);
+        $this->pdo3->perform('INSERT INTO user (name, age) VALUES (?, ?)', ['bear', 20]);
+        $this->pdo2->commit();
+    }
+
     public function pdo(string $name): ExtendedPdoInterface
     {
         return $this->{$name};

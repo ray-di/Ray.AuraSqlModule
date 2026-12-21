@@ -30,6 +30,15 @@ class FakeTransactionalService
     }
 
     #[Transactional]
+    public function commitThenThrow(Throwable $e): void
+    {
+        $this->pdo->perform('INSERT INTO item (name) VALUES (?)', ['written']);
+        $this->pdo->commit();
+
+        throw $e;
+    }
+
+    #[Transactional]
     public function writeThenTypeError(): void
     {
         $this->pdo->perform('INSERT INTO item (name) VALUES (?)', ['written']);

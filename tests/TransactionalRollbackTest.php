@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Ray\AuraSqlModule;
 
+use Aura\Sql\Profiler\Profiler;
 use DomainException;
 use PDOException;
 use PHPUnit\Framework\TestCase;
 use Ray\AuraSqlModule\Exception\RollbackException;
 use Ray\Di\AbstractModule;
 use Ray\Di\Injector;
+use RuntimeException;
 use TypeError;
 
 class TransactionalRollbackTest extends TestCase
@@ -47,6 +49,21 @@ class TransactionalRollbackTest extends TestCase
 
         $this->service->write('next');
         $this->assertSame(['next'], $this->service->names(), 'the next transaction starts');
+    }
+
+    /** A method that ended the transaction itself still gets its own exception back */
+    public function testAnExceptionAfterTheMethodEndedTheTransactionArrivesUnchanged(): void
+    {
+        $thrown = new DomainException('after commit');
+        try {
+            $this->service->commitThenThrow($thrown);
+            $this->fail('the exception propagates');
+        } catch (DomainException $e) {
+            $this->assertSame($thrown, $e);
+        }
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame(['written'], $this->service->names());
     }
 
     public function testATypeErrorRollsBack(): void
@@ -97,7 +114,7 @@ class TransactionalRollbackTest extends TestCase
         $this->assertSame(['outer'], $this->service->names());
     }
 
-    /** The caller's own transaction survives, and the failed begin arrives as it is */
+    /** The caller's own transaction survives the failed begin */
     public function testABeginOnAConnectionWithAnOpenTransactionLeavesItToItsOwner(): void
     {
         $this->service->pdo->beginTransaction();
@@ -105,13 +122,32 @@ class TransactionalRollbackTest extends TestCase
         try {
             $this->service->write('method');
             $this->fail('the begin fails');
-        } catch (PDOException $e) {
+        } catch (RollbackException $e) {
             $this->assertSame('There is already an active transaction', $e->getMessage());
         }
 
         $this->assertTrue($this->service->pdo->inTransaction());
         $this->service->pdo->commit();
         $this->assertSame(['owner'], $this->service->names());
+    }
+
+    /** The profiler logs after the native begin; a logger that throws there leaves a transaction this call began */
+    public function testABeginWhoseLoggingFailsRollsBack(): void
+    {
+        $pdo = $this->service->pdo;
+        $profiler = new Profiler(new FakeBeginLogFailure());
+        $profiler->setActive(true);
+        $pdo->setProfiler($profiler);
+        try {
+            $this->service->write('method');
+            $this->fail('the logging failure propagates');
+        } catch (RuntimeException $e) {
+            $this->assertSame('log store down', $e->getMessage());
+        }
+
+        $profiler->setActive(false);
+        $this->assertFalse($pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
     }
 
     public function testMultipleConnectionsRollBackOnANonPdoException(): void
@@ -130,6 +166,42 @@ class TransactionalRollbackTest extends TestCase
         }
 
         $this->assertSame([[], [], []], $db->read());
+    }
+
+    /** A commit that fails on a later connection still rolls back the rest */
+    public function testMultipleConnectionsRollBackTheRestWhenALaterCommitFails(): void
+    {
+        $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
+        try {
+            $db->writeAndEndPdo2();
+            $this->fail('the commit failure propagates');
+        } catch (RollbackException) {
+        }
+
+        foreach (['pdo1', 'pdo2', 'pdo3'] as $name) {
+            $this->assertFalse($db->pdo($name)->inTransaction(), $name);
+        }
+
+        $this->assertSame([], $db->read()[2], 'pdo3 was rolled back');
+    }
+
+    public function testMultipleConnectionsRollBackABeginWhoseLoggingFails(): void
+    {
+        $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
+        $profiler = new Profiler(new FakeBeginLogFailure());
+        $profiler->setActive(true);
+        $db->pdo('pdo2')->setProfiler($profiler);
+        try {
+            $db->write();
+            $this->fail('the logging failure propagates');
+        } catch (RuntimeException $e) {
+            $this->assertSame('log store down', $e->getMessage());
+        }
+
+        $profiler->setActive(false);
+        foreach (['pdo1', 'pdo2', 'pdo3'] as $name) {
+            $this->assertFalse($db->pdo($name)->inTransaction(), $name);
+        }
     }
 
     /** A connection that could not begin is not this call's to roll back */

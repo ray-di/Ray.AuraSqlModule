@@ -17,9 +17,13 @@ final class PropTransaction
         $object = $invocation->getThis();
         $transactions = [];
         try {
-            // Only connections that began here are rolled back
+            // A connection already in a transaction belongs to its owner and is not rolled back here
             foreach ($transactional->value as $prop) {
-                $transactions[] = $this->begin($object, $prop);
+                $db = $this->connection($object, $prop);
+                if (! $db->inTransaction()) {
+                    $transactions[] = $db;
+                }
+                $db->beginTransaction();
             }
             $result = $invocation->proceed();
             foreach ($transactions as $db) {
@@ -56,7 +60,7 @@ final class PropTransaction
      *
      * @return \Pdo
      */
-    private function begin($object, $prop) : ExtendedPdoInterface
+    private function connection($object, $prop) : ExtendedPdoInterface
     {
         try {
             $ref = new \ReflectionProperty($object, $prop);
@@ -64,9 +68,7 @@ final class PropTransaction
             throw new InvalidTransactionalPropertyException($prop, 0, $e);
         }
         $ref->setAccessible(true);
-        $db = $ref->getValue($object);
-        $db->beginTransaction();
 
-        return $db;
+        return $ref->getValue($object);
     }
 }
