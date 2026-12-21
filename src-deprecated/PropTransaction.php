@@ -16,22 +16,36 @@ final class PropTransaction
     {
         $object = $invocation->getThis();
         $transactions = [];
-        foreach ($transactional->value as $prop) {
-            $transactions[] = $this->begin($object, $prop);
-        }
         try {
+            // Only connections that began here are rolled back
+            foreach ($transactional->value as $prop) {
+                $transactions[] = $this->begin($object, $prop);
+            }
             $result = $invocation->proceed();
             foreach ($transactions as $db) {
                 $db->commit();
             }
         } catch (\PDOException $e) {
-            foreach ($transactions as $db) {
-                $db->rollback();
-            }
+            $this->rollBack($transactions);
             throw new RollbackException($e->getMessage(), 0, $e);
+        } catch (\Throwable $e) {
+            $this->rollBack($transactions);
+            throw $e;
         }
 
         return $result;
+    }
+
+    /**
+     * @param list<ExtendedPdoInterface> $transactions
+     */
+    private function rollBack(array $transactions) : void
+    {
+        foreach ($transactions as $db) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+        }
     }
 
     /**

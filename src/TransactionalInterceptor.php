@@ -11,6 +11,7 @@ use Ray\Aop\MethodInterceptor;
 use Ray\Aop\MethodInvocation;
 use Ray\AuraSqlModule\Annotation\Transactional;
 use Ray\AuraSqlModule\Exception\RollbackException;
+use Throwable;
 
 use function count;
 
@@ -36,16 +37,28 @@ final class TransactionalInterceptor implements MethodInterceptor
             return $invocation->proceed();
         }
 
+        // Begun outside the try: a begin that fails on an open transaction must not roll back its owner's work
+        $this->pdo->beginTransaction();
         try {
-            $this->pdo->beginTransaction();
             $result = $invocation->proceed();
             $this->pdo->commit();
         } catch (PDOException $e) {
-            $this->pdo->rollBack();
+            $this->rollBack($this->pdo);
 
             throw new RollbackException($e->getMessage(), 0, $e);
+        } catch (Throwable $e) {
+            $this->rollBack($this->pdo);
+
+            throw $e;
         }
 
         return $result;
+    }
+
+    private function rollBack(ExtendedPdoInterface $pdo): void
+    {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
     }
 }

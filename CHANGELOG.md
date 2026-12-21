@@ -3,6 +3,9 @@
 ### Changed
 - Add `#[SensitiveParameter]` where it was missing.
 
+### Fixed
+- `#[Transactional]` rolls back the transaction it began on any exception and rethrows the exception unchanged; a `PDOException` from the method still arrives as `RollbackException`. With a single connection, a `beginTransaction()` that fails because the connection already has a transaction arrives as `PDOException` and leaves that transaction open (with several, as `RollbackException`), and a caller that catches an exception and calls `rollBack()` itself checks `inTransaction()` first.
+
 ## [1.19.0] - 2026-11-06
 
 ### Changed

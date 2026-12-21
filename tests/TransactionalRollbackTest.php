@@ -1,0 +1,150 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ray\AuraSqlModule;
+
+use DomainException;
+use PDOException;
+use PHPUnit\Framework\TestCase;
+use Ray\AuraSqlModule\Exception\RollbackException;
+use Ray\Di\AbstractModule;
+use Ray\Di\Injector;
+use TypeError;
+
+class TransactionalRollbackTest extends TestCase
+{
+    private FakeTransactionalService $service;
+    private FakeTransactionalOuter $outer;
+
+    protected function setUp(): void
+    {
+        $injector = new Injector(new class extends AbstractModule {
+            protected function configure(): void
+            {
+                $this->install(new AuraSqlModule('sqlite::memory:'));
+                $this->bind(FakeTransactionalService::class);
+                $this->bind(FakeTransactionalOuter::class);
+            }
+        });
+        $this->service = $injector->getInstance(FakeTransactionalService::class);
+        $this->outer = $injector->getInstance(FakeTransactionalOuter::class);
+    }
+
+    /** A domain exception keeps its type, so whatever maps it to a status still sees it */
+    public function testANonPdoExceptionRollsBackAndArrivesUnchanged(): void
+    {
+        $thrown = new DomainException('out of stock');
+        try {
+            $this->service->writeThenThrow($thrown);
+            $this->fail('the exception propagates');
+        } catch (DomainException $e) {
+            $this->assertSame($thrown, $e);
+        }
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
+
+        $this->service->write('next');
+        $this->assertSame(['next'], $this->service->names(), 'the next transaction starts');
+    }
+
+    public function testATypeErrorRollsBack(): void
+    {
+        try {
+            $this->service->writeThenTypeError();
+            $this->fail('the error propagates');
+        } catch (TypeError) {
+        }
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
+    }
+
+    public function testAPdoExceptionStillArrivesAsRollbackException(): void
+    {
+        $thrown = new PDOException('constraint');
+        try {
+            $this->service->writeThenThrow($thrown);
+            $this->fail('the exception propagates');
+        } catch (RollbackException $e) {
+            $this->assertSame($thrown, $e->getPrevious());
+        }
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
+    }
+
+    /** The inner call cannot begin on the same connection, and the outer one does not handle that */
+    public function testANestedCallThatFailsToBeginRollsBackTheOuterOne(): void
+    {
+        try {
+            $this->outer->writeAndCallInner();
+            $this->fail('the failure propagates');
+        } catch (RollbackException) {
+        }
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame([], $this->service->names());
+    }
+
+    /** An interceptor rolls back only the transaction it began */
+    public function testANestedCallThatFailsToBeginLeavesTheOuterTransactionToItsOwner(): void
+    {
+        $this->outer->writeAndCatchInner();
+
+        $this->assertFalse($this->service->pdo->inTransaction());
+        $this->assertSame(['outer'], $this->service->names());
+    }
+
+    /** The caller's own transaction survives, and the failed begin arrives as it is */
+    public function testABeginOnAConnectionWithAnOpenTransactionLeavesItToItsOwner(): void
+    {
+        $this->service->pdo->beginTransaction();
+        $this->service->pdo->perform('INSERT INTO item (name) VALUES (?)', ['owner']);
+        try {
+            $this->service->write('method');
+            $this->fail('the begin fails');
+        } catch (PDOException $e) {
+            $this->assertSame('There is already an active transaction', $e->getMessage());
+        }
+
+        $this->assertTrue($this->service->pdo->inTransaction());
+        $this->service->pdo->commit();
+        $this->assertSame(['owner'], $this->service->names());
+    }
+
+    public function testMultipleConnectionsRollBackOnANonPdoException(): void
+    {
+        $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
+        $thrown = new DomainException('out of stock');
+        try {
+            $db->writeThenThrow($thrown);
+            $this->fail('the exception propagates');
+        } catch (DomainException $e) {
+            $this->assertSame($thrown, $e);
+        }
+
+        foreach (['pdo1', 'pdo2', 'pdo3'] as $name) {
+            $this->assertFalse($db->pdo($name)->inTransaction(), $name);
+        }
+
+        $this->assertSame([[], [], []], $db->read());
+    }
+
+    /** A connection that could not begin is not this call's to roll back */
+    public function testMultipleConnectionsRollBackWhatBeganWhenALaterOneCannotBegin(): void
+    {
+        $db = (new Injector(new FakeMultiDbModule()))->getInstance(FakeMultiDb::class);
+        $db->pdo('pdo2')->beginTransaction();
+        try {
+            $db->write();
+            $this->fail('the failure propagates');
+        } catch (RollbackException) {
+        }
+
+        $this->assertFalse($db->pdo('pdo1')->inTransaction(), 'pdo1 began here');
+        $this->assertTrue($db->pdo('pdo2')->inTransaction(), 'pdo2 belongs to its owner');
+        $this->assertFalse($db->pdo('pdo3')->inTransaction(), 'pdo3 never began');
+    }
+}
